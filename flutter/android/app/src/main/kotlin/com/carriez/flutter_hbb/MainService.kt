@@ -502,6 +502,8 @@ class MainService : Service() {
         if (restartCapture) {
             captureRestartPending = false
             startCapture(restartInVoiceCall)
+        } else {
+            createVirtualDisplayEarly(projection)
         }
     }
 
@@ -760,6 +762,50 @@ class MainService : Service() {
             Log.w(logTag, "createOrSetVirtualDisplay: got SecurityException", e)
             handleVirtualDisplayFailure()
         }
+    }
+
+    // Android 14+ invalidates a projection that has no virtual display 5 minutes after the consent,
+    // and the first connection may come later. `createOrSetVirtualDisplay` attaches the surface.
+    // Not done with the other "Keep screen on" settings: since Android 15 QPR1 the keyguard stops a
+    // projection that has a virtual display.
+    private fun createVirtualDisplayEarly(mp: MediaProjection) {
+        if (!reuseVirtualDisplay || virtualDisplay != null) {
+            return
+        }
+        if (!keepsScreenOnWhileServiceIsOn()) {
+            return
+        }
+        if (SCREEN_INFO.width <= 0 || SCREEN_INFO.height <= 0 || SCREEN_INFO.dpi <= 0) {
+            Log.w(logTag, "createVirtualDisplayEarly: screen info not ready, skip")
+            return
+        }
+        try {
+            val display = mp.createVirtualDisplay(
+                "RustDeskVD",
+                SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi, VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                null, null, null
+            )
+            if (display == null) {
+                Log.w(logTag, "createVirtualDisplayEarly: createVirtualDisplay returned null")
+            } else {
+                virtualDisplay = display
+                Log.d(logTag, "createVirtualDisplayEarly: created")
+            }
+        } catch (e: Exception) {
+            // The first connection tries again, as before.
+            Log.w(logTag, "createVirtualDisplayEarly failed", e)
+        }
+    }
+
+    // The option works through the floating window, so it has no effect without that window.
+    private fun keepsScreenOnWhileServiceIsOn(): Boolean {
+        if (FFI.getLocalOption("keep-screen-on").lowercase() != "service-on") {
+            return false
+        }
+        if (FFI.getLocalOption("disable-floating-window") == "Y") {
+            return false
+        }
+        return com.hjq.permissions.XXPermissions.isGranted(this, Manifest.permission.SYSTEM_ALERT_WINDOW)
     }
 
     private fun handleVirtualDisplayFailure(): Boolean {
